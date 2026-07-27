@@ -63,7 +63,7 @@ jobs:
     needs: discover
     if: needs.discover.outputs.has_work == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 330
+    timeout-minutes: 480
     strategy:
       fail-fast: false
       max-parallel: 2
@@ -112,8 +112,8 @@ jobs:
           DELETE_AFTER_BACKUP: ${{ github.event.inputs.dry_run == 'true' && 'false' || 'true' }}
           SKIP_USERS: "arush.balyan@devrev.ai,devanshu.shah@devrev.ai,erik.jarlsson@devrev.ai,feng.gao@devrev.ai"
           BATCH_SIZE: "0"
-          EXPORT_TIMEOUT_MINUTES: "180"
-          MAX_RUN_MINUTES: "300"
+          EXPORT_TIMEOUT_MINUTES: "240"
+          MAX_RUN_MINUTES: "420"
         run: python main.py
 
   summarize:
