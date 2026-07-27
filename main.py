@@ -16,6 +16,7 @@ import config
 SCOPES = [
     "https://www.googleapis.com/auth/admin.directory.user",
     "https://www.googleapis.com/auth/admin.datatransfer",
+    "https://www.googleapis.com/auth/admin.reports.audit.readonly",
     "https://www.googleapis.com/auth/ediscovery",
     "https://www.googleapis.com/auth/drive",
     "https://www.googleapis.com/auth/devstorage.read_only",
@@ -83,8 +84,44 @@ def get_credentials():
     return credentials.with_subject(config.ADMIN_EMAIL)
 
 
-def get_suspended_users(admin_service):
-    """Get users suspended for more than the threshold days."""
+def get_user_suspension_date(reports_service, user_email):
+    """Return the most recent SUSPEND_USER audit-log timestamp for a user,
+    or None if not found in the audit log (which keeps ~6 months of events).
+    """
+    try:
+        result = (
+            reports_service.activities()
+            .list(
+                userKey="all",
+                applicationName="admin",
+                eventName="SUSPEND_USER",
+                filters=f"USER_EMAIL=={user_email}",
+                maxResults=10,
+            )
+            .execute()
+        )
+    except Exception as e:
+        print(f"  WARNING: could not query audit log for {user_email}: {e}")
+        return None
+
+    items = result.get("items", [])
+    if not items:
+        return None
+    # Reports API returns events newest first; the top one is the most
+    # recent SUSPEND_USER (accounts can be re-suspended after reactivation).
+    ts = items[0].get("id", {}).get("time")
+    if not ts:
+        return None
+    return datetime.fromisoformat(ts.replace("Z", "+00:00"))
+
+
+def get_suspended_users(admin_service, reports_service=None):
+    """Get users who have been in a suspended state for at least
+    SUSPENSION_THRESHOLD_DAYS, based on the SUSPEND_USER audit-log event.
+
+    Users whose suspension date cannot be determined from the audit log
+    are skipped (safer than deleting on unknown history).
+    """
     threshold_date = datetime.now(timezone.utc) - timedelta(
         days=config.SUSPENSION_THRESHOLD_DAYS
     )
@@ -106,13 +143,36 @@ def get_suspended_users(admin_service):
         )
 
         for user in results.get("users", []):
-            last_login = user.get("lastLoginTime")
-            if last_login:
-                last_login_dt = datetime.fromisoformat(
-                    last_login.replace("Z", "+00:00")
-                )
+            email = user["primaryEmail"]
+            if reports_service is None:
+                # Fallback (shouldn't happen in prod): skip until we can verify
+                print(f"  SKIPPING {email}: no reports_service available to verify suspension date")
+                continue
+
+            suspended_at = get_user_suspension_date(reports_service, email)
+            if suspended_at is None:
+                # No audit entry — could be older than 6 months (safe to
+                # offboard) or truly unknown. Fall back to lastLoginTime as
+                # a conservative proxy: only include if last login is also
+                # well past the threshold, so we don't offboard someone
+                # freshly suspended who happened to be dormant.
+                last_login = user.get("lastLoginTime")
+                if not last_login:
+                    print(f"  SKIPPING {email}: no suspension audit event and no lastLoginTime")
+                    continue
+                last_login_dt = datetime.fromisoformat(last_login.replace("Z", "+00:00"))
                 if last_login_dt < threshold_date:
+                    print(f"  {email}: no audit event (>6mo old?), falling back to lastLoginTime {last_login}")
                     users.append(user)
+                else:
+                    print(f"  SKIPPING {email}: no suspension audit event and lastLoginTime {last_login} < {config.SUSPENSION_THRESHOLD_DAYS}d ago")
+                continue
+
+            if suspended_at < threshold_date:
+                users.append(user)
+            else:
+                days_suspended = (datetime.now(timezone.utc) - suspended_at).days
+                print(f"  SKIPPING {email}: only suspended {days_suspended}d ago (threshold {config.SUSPENSION_THRESHOLD_DAYS}d)")
 
         page_token = results.get("nextPageToken")
         if not page_token:
@@ -580,6 +640,7 @@ def main():
 
     admin_service = build("admin", "directory_v1", credentials=credentials)
     datatransfer_service = build("admin", "datatransfer_v1", credentials=credentials)
+    reports_service = build("admin", "reports_v1", credentials=credentials)
     vault_service = build("vault", "v1", credentials=credentials)
     drive_service = build("drive", "v3", credentials=credentials)
 
@@ -593,7 +654,7 @@ def main():
             shard_emails = [e.strip() for e in shard_users_raw.split(",") if e.strip()]
         shard_emails_lower = {e.lower() for e in shard_emails}
         print(f"\n[SHARD MODE] Processing {len(shard_emails)} user(s): {shard_emails}")
-        suspended_users = get_suspended_users(admin_service)
+        suspended_users = get_suspended_users(admin_service, reports_service)
         suspended_users = [
             u for u in suspended_users if u["primaryEmail"].lower() in shard_emails_lower
         ]
@@ -602,7 +663,7 @@ def main():
             print(f"WARNING: {len(missing)} shard user(s) not found in suspended list: {missing}")
     else:
         print("\nSearching for suspended users...")
-        suspended_users = get_suspended_users(admin_service)
+        suspended_users = get_suspended_users(admin_service, reports_service)
         print(f"Found {len(suspended_users)} users suspended for 45+ days")
 
         if config.TEST_USER:

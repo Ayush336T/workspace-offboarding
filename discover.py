@@ -20,12 +20,13 @@ def chunk_list(items, size):
 def main():
     credentials = get_credentials()
     admin_service = build("admin", "directory_v1", credentials=credentials)
+    reports_service = build("admin", "reports_v1", credentials=credentials)
 
     print(f"Domain: {config.DOMAIN}")
     print(f"Suspension threshold: {config.SUSPENSION_THRESHOLD_DAYS} days")
     print(f"Chunk size: {CHUNK_SIZE}")
 
-    suspended_users = get_suspended_users(admin_service)
+    suspended_users = get_suspended_users(admin_service, reports_service)
     print(f"Found {len(suspended_users)} users suspended for {config.SUSPENSION_THRESHOLD_DAYS}+ days")
 
     emails = [u["primaryEmail"] for u in suspended_users]
