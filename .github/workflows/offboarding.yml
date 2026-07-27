@@ -21,7 +21,6 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     outputs:
-      shards_b64: ${{ steps.plan.outputs.shards_b64 }}
       shard_indices: ${{ steps.plan.outputs.shard_indices }}
       has_work: ${{ steps.plan.outputs.has_work }}
       total_users: ${{ steps.plan.outputs.total_users }}
@@ -49,7 +48,16 @@ jobs:
           BATCH_SIZE: "20"
           CHUNK_SIZE: "3"
           TEST_USER: ${{ github.event.inputs.test_user || '' }}
+          SHARDS_FILE: shards.json
         run: python discover.py
+
+      - name: Upload shards artifact
+        if: steps.plan.outputs.has_work == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: shards
+          path: shards.json
+          retention-days: 1
 
   offboard:
     needs: discover
@@ -73,13 +81,25 @@ jobs:
       - name: Install dependencies
         run: pip install -r requirements.txt
 
-      - name: Decode shard emails
+      - name: Download shards artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: shards
+          path: .
+
+      - name: Extract this shard's emails
         id: decode
         env:
-          SHARDS_B64: ${{ needs.discover.outputs.shards_b64 }}
           SHARD_INDEX: ${{ matrix.shard_index }}
         run: |
-          echo "shard_users=$(echo "$SHARDS_B64" | base64 --decode | python -c 'import json,os,sys; print(json.dumps(json.load(sys.stdin)[int(os.environ["SHARD_INDEX"])]))')" >> "$GITHUB_OUTPUT"
+          SHARD_USERS=$(python -c "import json,os; print(json.dumps(json.load(open('shards.json'))[int(os.environ['SHARD_INDEX'])]))")
+          echo "shard_user_count=$(python -c "import json,os; print(len(json.load(open('shards.json'))[int(os.environ['SHARD_INDEX'])]))")" >> "$GITHUB_OUTPUT"
+          # SHARD_USERS goes to env of next step via file, not GITHUB_OUTPUT,
+          # so secret-scanning can't scrub it.
+          echo "SHARD_USERS<<__SHARD_EOF__" >> "$GITHUB_ENV"
+          echo "$SHARD_USERS" >> "$GITHUB_ENV"
+          echo "__SHARD_EOF__" >> "$GITHUB_ENV"
+          echo "Prepared shard with $(python -c "import json,os; print(len(json.load(open('shards.json'))[int(os.environ['SHARD_INDEX'])]))") user(s)"
 
       - name: Run offboarding shard
         env:
@@ -94,7 +114,6 @@ jobs:
           BATCH_SIZE: "0"
           EXPORT_TIMEOUT_MINUTES: "180"
           MAX_RUN_MINUTES: "300"
-          SHARD_USERS: ${{ steps.decode.outputs.shard_users }}
         run: python main.py
 
   summarize:

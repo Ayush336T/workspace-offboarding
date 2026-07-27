@@ -53,16 +53,20 @@ def main():
             f":information_source: *Offboarding run complete* — no users to process (0 suspended {config.SUSPENSION_THRESHOLD_DAYS}+ days)."
         )
 
-    # base64-encode shard payload so GitHub's secret-masking (which
-    # matches the org domain from GOOGLE_DOMAIN) doesn't redact the
-    # emails and break matrix expansion.
-    shards_b64 = base64.b64encode(json.dumps(shards).encode()).decode()
+    # Write shards to a file — GitHub's secret masking scrubs workflow
+    # outputs (any value that overlaps with a known secret like the org
+    # domain), which was stripping shards_b64 to empty. Files uploaded
+    # as artifacts aren't scanned, so this is the reliable path.
+    shards_path = os.environ.get("SHARDS_FILE", "shards.json")
+    with open(shards_path, "w") as f:
+        json.dump(shards, f)
+    print(f"Wrote {len(shards)} shard(s) to {shards_path}")
+
     shard_indices = list(range(len(shards)))
 
     output_path = os.environ.get("GITHUB_OUTPUT")
     if output_path:
         with open(output_path, "a") as f:
-            f.write(f"shards_b64={shards_b64}\n")
             f.write(f"shard_indices={json.dumps(shard_indices)}\n")
             f.write(f"has_work={'true' if shards else 'false'}\n")
             f.write(f"total_users={len(emails)}\n")
