@@ -455,9 +455,15 @@ def resolve_manager_email(admin_service, user_email):
     directory and only accepted when it matches exactly one active user.
 
     Returns the manager's email if it resolves to a single active (not
-    suspended) account, otherwise None so the caller can fall back.
+    suspended) account, otherwise None so the caller can fall back. Never
+    raises — any lookup failure returns None so a bad manager lookup can't
+    block the transfer (which would orphan the Drive before deletion).
     """
-    user = admin_service.users().get(userKey=user_email, projection="full").execute()
+    try:
+        user = admin_service.users().get(userKey=user_email, projection="full").execute()
+    except Exception as e:
+        print(f"  Could not look up {user_email} in directory: {e}")
+        return None
     manager_value = None
     for rel in user.get("relations", []):
         if rel.get("type") == "manager":
@@ -487,27 +493,31 @@ def resolve_manager_email(admin_service, user_email):
     matches = []
     page_token = None
     target = manager_value.lower()
-    while True:
-        results = (
-            admin_service.users()
-            .list(
-                domain=config.DOMAIN,
-                maxResults=500,
-                pageToken=page_token,
-                projection="full",
-                fields="nextPageToken,users(primaryEmail,suspended,name)",
+    try:
+        while True:
+            results = (
+                admin_service.users()
+                .list(
+                    domain=config.DOMAIN,
+                    maxResults=500,
+                    pageToken=page_token,
+                    projection="full",
+                    fields="nextPageToken,users(primaryEmail,suspended,name)",
+                )
+                .execute()
             )
-            .execute()
-        )
-        for u in results.get("users", []):
-            name = u.get("name", {})
-            full = (name.get("fullName") or "").lower()
-            last_first = f"{name.get('familyName', '')}, {name.get('givenName', '')}".lower()
-            if target in (full, last_first) and not u.get("suspended"):
-                matches.append(u["primaryEmail"])
-        page_token = results.get("nextPageToken")
-        if not page_token:
-            break
+            for u in results.get("users", []):
+                name = u.get("name", {})
+                full = (name.get("fullName") or "").lower()
+                last_first = f"{name.get('familyName', '')}, {name.get('givenName', '')}".lower()
+                if target in (full, last_first) and not u.get("suspended"):
+                    matches.append(u["primaryEmail"])
+            page_token = results.get("nextPageToken")
+            if not page_token:
+                break
+    except Exception as e:
+        print(f"  Manager name lookup for '{manager_value}' failed: {e}")
+        return None
 
     unique = sorted(set(matches))
     if len(unique) == 1:
