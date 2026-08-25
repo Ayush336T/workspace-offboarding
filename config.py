@@ -36,8 +36,17 @@ SKIP_USERS = [
     if e.strip()
 ]
 
-# Account to transfer Drive ownership to before deletion
+# Account to transfer Drive ownership to before deletion. Used as the fallback
+# when TRANSFER_TO_MANAGER is on but the departing user's manager can't be
+# resolved to an active account.
 TRANSFER_TO_EMAIL = os.environ.get("TRANSFER_TO_EMAIL", "svc-super@devrev.ai")
+
+# When true, transfer Drive ownership to the departing user's manager (from the
+# directory "relations" field) instead of TRANSFER_TO_EMAIL. Falls back to
+# TRANSFER_TO_EMAIL if the manager is missing, ambiguous, suspended, or not
+# resolvable to an email — a failed lookup must never block the transfer, or
+# the data would be orphaned when the account is deleted.
+TRANSFER_TO_MANAGER = os.environ.get("TRANSFER_TO_MANAGER", "false").lower() == "true"
 
 # Max users to process per run (0 = no limit)
 BATCH_SIZE = int(os.environ.get("BATCH_SIZE", "20"))

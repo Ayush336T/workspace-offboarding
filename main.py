@@ -59,6 +59,9 @@ def send_slack_user_summary(summary):
         )
         if failed:
             msg += f"• *Failed exports:* {failed}\n"
+        transferred_to = summary.get("drive_transferred_to")
+        if transferred_to:
+            msg += f"• *Drive transferred to:* `{transferred_to}`\n"
         msg += (
             f"• *Backup folder:* `{summary.get('backup_folder_id', 'N/A')}`\n"
             f"• *Vault matter:* `{summary.get('matter_id', 'N/A')}`\n"
@@ -443,10 +446,102 @@ def upload_to_drive(drive_service, folder_id, file_path, file_name):
     return uploaded_file
 
 
-def transfer_drive_ownership(datatransfer_service, admin_service, user_id):
-    """Transfer user's Drive files to svc-super@devrev.ai using Data Transfer API."""
-    target_user = admin_service.users().get(userKey=config.TRANSFER_TO_EMAIL, fields="id").execute()
-    target_user_id = target_user["id"]
+def resolve_manager_email(admin_service, user_email):
+    """Resolve a user's manager to a usable, active account email.
+
+    Reads the "relations" field from the directory. That value may be an email
+    or a display name depending on how the org populates it, so we handle both:
+    an email is verified directly; a name is reverse-looked-up against the
+    directory and only accepted when it matches exactly one active user.
+
+    Returns the manager's email if it resolves to a single active (not
+    suspended) account, otherwise None so the caller can fall back.
+    """
+    user = admin_service.users().get(userKey=user_email, projection="full").execute()
+    manager_value = None
+    for rel in user.get("relations", []):
+        if rel.get("type") == "manager":
+            manager_value = (rel.get("value") or "").strip()
+            break
+
+    if not manager_value:
+        print(f"  No manager relation found for {user_email}")
+        return None
+
+    # Case 1: relations value is already an email — verify it directly.
+    if "@" in manager_value:
+        try:
+            mgr = admin_service.users().get(
+                userKey=manager_value, fields="primaryEmail,suspended"
+            ).execute()
+        except Exception as e:
+            print(f"  Manager '{manager_value}' not found in directory: {e}")
+            return None
+        if mgr.get("suspended"):
+            print(f"  Manager {manager_value} is suspended — cannot receive transfer")
+            return None
+        return mgr["primaryEmail"]
+
+    # Case 2: relations value is a display name — reverse lookup by name and
+    # accept only an unambiguous, active match.
+    matches = []
+    page_token = None
+    target = manager_value.lower()
+    while True:
+        results = (
+            admin_service.users()
+            .list(
+                domain=config.DOMAIN,
+                maxResults=500,
+                pageToken=page_token,
+                projection="full",
+                fields="nextPageToken,users(primaryEmail,suspended,name)",
+            )
+            .execute()
+        )
+        for u in results.get("users", []):
+            name = u.get("name", {})
+            full = (name.get("fullName") or "").lower()
+            last_first = f"{name.get('familyName', '')}, {name.get('givenName', '')}".lower()
+            if target in (full, last_first) and not u.get("suspended"):
+                matches.append(u["primaryEmail"])
+        page_token = results.get("nextPageToken")
+        if not page_token:
+            break
+
+    unique = sorted(set(matches))
+    if len(unique) == 1:
+        return unique[0]
+    if not unique:
+        print(f"  Manager name '{manager_value}' matched no active user")
+    else:
+        print(f"  Manager name '{manager_value}' is ambiguous ({len(unique)} matches): {unique}")
+    return None
+
+
+def resolve_transfer_target(admin_service, user_email):
+    """Return (email, user_id) of the account that should receive the Drive.
+
+    When TRANSFER_TO_MANAGER is on, prefer the departing user's manager and
+    fall back to config.TRANSFER_TO_EMAIL if it can't be resolved.
+    """
+    target_email = config.TRANSFER_TO_EMAIL
+    if config.TRANSFER_TO_MANAGER:
+        manager_email = resolve_manager_email(admin_service, user_email)
+        if manager_email:
+            target_email = manager_email
+            print(f"  Transfer target: manager {target_email}")
+        else:
+            print(f"  Falling back to {config.TRANSFER_TO_EMAIL} (manager unresolved)")
+
+    target_user = admin_service.users().get(userKey=target_email, fields="id").execute()
+    return target_email, target_user["id"]
+
+
+def transfer_drive_ownership(datatransfer_service, admin_service, user_id, user_email):
+    """Transfer a user's Drive files to the resolved target (manager or the
+    configured fallback account) using the Data Transfer API."""
+    target_email, target_user_id = resolve_transfer_target(admin_service, user_email)
 
     # Google Drive app ID is 55656082996
     transfer_body = {
@@ -463,8 +558,8 @@ def transfer_drive_ownership(datatransfer_service, admin_service, user_id):
     }
 
     transfer = datatransfer_service.transfers().insert(body=transfer_body).execute()
-    print(f"  Drive ownership transfer initiated: {transfer.get('id')}")
-    return transfer
+    print(f"  Drive ownership transfer initiated: {transfer.get('id')} -> {target_email}")
+    return transfer, target_email
 
 
 def delete_user(admin_service, user_email):
@@ -579,12 +674,15 @@ def process_user(user, vault_service, drive_service, admin_service, datatransfer
     # Step 7: Transfer Drive ownership and delete user account
     # Only proceed if ALL exports were actually downloaded and uploaded to Drive
     account_deleted = False
+    transfer_target = None
     all_data_saved = len(uploaded_exports) == len(export_types) and not failed_uploads
 
     if config.DELETE_AFTER_BACKUP and all_data_saved:
         try:
-            transfer_drive_ownership(datatransfer_service, admin_service, user["id"])
-            print(f"  Drive ownership transferred to {config.TRANSFER_TO_EMAIL}")
+            _, transfer_target = transfer_drive_ownership(
+                datatransfer_service, admin_service, user["id"], user_email
+            )
+            print(f"  Drive ownership transferred to {transfer_target}")
         except Exception as e:
             print(f"  WARNING: Drive transfer failed: {e}")
 
@@ -608,6 +706,7 @@ def process_user(user, vault_service, drive_service, admin_service, datatransfer
         "exports_completed": uploaded_exports,
         "exports_failed": failed_uploads + [t for t in export_types if t not in completed_exports],
         "account_deleted": account_deleted,
+        "drive_transferred_to": transfer_target,
     }
 
     summary_path = os.path.join(tempfile.gettempdir(), "summary.json")
