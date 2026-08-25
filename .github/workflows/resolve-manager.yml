@@ -1,0 +1,35 @@
+name: Resolve Manager (test)
+
+# Safe, read-only helper: resolves a single user's manager via the same
+# directory logic offboarding uses. Runs NO exports, NO transfer, NO deletion.
+on:
+  workflow_dispatch:
+    inputs:
+      user_email:
+        description: "User email to resolve the manager for"
+        required: true
+
+jobs:
+  resolve:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Resolve manager (read-only)
+        env:
+          GOOGLE_DOMAIN: ${{ secrets.GOOGLE_DOMAIN }}
+          ADMIN_EMAIL: ${{ secrets.ADMIN_EMAIL }}
+          SERVICE_ACCOUNT_JSON: ${{ secrets.SERVICE_ACCOUNT_JSON }}
+          TRANSFER_TO_MANAGER: "true"
+          TEST_USER: ${{ github.event.inputs.user_email }}
+        run: python test_resolve_manager.py
