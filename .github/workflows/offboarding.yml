@@ -15,6 +15,11 @@ on:
         required: false
         type: boolean
         default: false
+      transfer_to_manager:
+        description: "Transfer Drive ownership to each user's manager (falls back to svc-super@ if unresolved)"
+        required: false
+        type: boolean
+        default: false
 
 jobs:
   discover:
@@ -110,6 +115,7 @@ jobs:
           SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}
           SUSPENSION_THRESHOLD_DAYS: "45"
           DELETE_AFTER_BACKUP: ${{ github.event.inputs.dry_run == 'true' && 'false' || 'true' }}
+          TRANSFER_TO_MANAGER: ${{ github.event.inputs.transfer_to_manager == 'true' && 'true' || 'false' }}
           SKIP_USERS: "arush.balyan@devrev.ai,devanshu.shah@devrev.ai,erik.jarlsson@devrev.ai,feng.gao@devrev.ai"
           BATCH_SIZE: "0"
           EXPORT_TIMEOUT_MINUTES: "240"
